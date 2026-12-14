@@ -1,3 +1,10 @@
+Scope
+--
+This is a general-purpose product: a servo board with a web UI and ROS 2 integration, usable by any project. Keep it generic.
+- No robot-specific code, names, defaults or comments (no arms, grippers, joints of a particular robot, "holding a can", etc.).
+- Features are described in servo terms (IDs, torque limits, positions); a robot chooses values through configuration.
+- Robot-specific config, calibration and launch files live in that robot's repo (e.g. so-arm), not here.
+
 coding conventions
 --
 prefer snake_case for varible names, function names, and file names. CamelCase for classes only.

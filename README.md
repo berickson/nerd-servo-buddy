@@ -6,6 +6,8 @@ This is designed for getting the servos ready for your projects by setting ids, 
 
 It auto detects SCS and STS style servos.
 
+nerd-servo-buddy is a general-purpose servo board: firmware, web UI and ROS 2 integration for any project using these servos. It knows about servos, not robots. Anything specific to one robot (joint names, grippers, calibration, poses, which servos do what) belongs in that robot's own repo, as configuration passed in.
+
 Features:
 
 - Web-based servo control dashboard

@@ -9,6 +9,7 @@
 - USB serial is now 921600 baud (monitor_speed updated)
 - Link-loss failsafe: freeze at read position, lower torque limit, gripper keeps torque, latched until cleared
 - STS and SCS supported (per-servo detected type); SCS failsafe is freeze + latch only
+- ROS 2 interface built on this: plans/ros2_interface.md (proposal, awaiting approval)
 - To verify on hardware (SCS0009 gimbal first): build/flash, `tools/host_link.py PORT ping`, `monitor`, `hold --nudge ID:30`, Ctrl-C to trip the failsafe, `release`
 
 ---
