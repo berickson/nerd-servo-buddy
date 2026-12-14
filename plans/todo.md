@@ -2,15 +2,16 @@
 
 ## Remaining Work
 
-### Host Protocol (for so-arm ROS 2 driver) — WRITTEN, NOT YET BUILT
+### Host Protocol and ROS 2 — v1 BUILT AND TESTED ON STS; v2 PLANNED
 
-- Spec: docs/host_protocol.md. Code: src/host_protocol.h, src/host_link.h, tools/host_link.py
-- `sync_read_block()` added to lib/nerd-bus-servo (needs committing there)
-- USB serial is now 921600 baud (monitor_speed updated)
-- Link-loss failsafe: freeze at read position, lower torque limit, gripper keeps torque, latched until cleared
+- Spec: docs/host_protocol.md (v1). Code: src/host_protocol.h, src/host_link.h, tools/host_link.py
+- `sync_read_block()` is in lib/nerd-bus-servo (`host-protocol` branch)
+- USB serial is 921600 baud (monitor_speed updated)
+- Link-loss failsafe: freeze at read position, lower torque limit (listed IDs keep theirs), latched until cleared
 - STS and SCS supported (per-servo detected type); SCS failsafe is freeze + latch only
-- ROS 2 interface built on this: plans/ros2_interface.md (proposal, awaiting approval)
-- To verify on hardware (SCS0009 gimbal first): build/flash, `tools/host_link.py PORT ping`, `monitor`, `hold --nudge ID:30`, Ctrl-C to trip the failsafe, `release`
+- Tested 2026-12-14 on six STS servos: ping, 6-servo cycle p99 6.7 ms with torque on (after the chunked-read fix in lib/nerd-bus-servo), torque-on hold. Results and the remaining Phase 0 checks (SCS0009 rig, failsafe trip, current units) are in plans/ros2_interface.md
+- tools/record_play.py: record servo positions by hand, play them back. Later: keypoints, and driving some servos separately from the recording
+- Next: protocol v2, the driver and the web "Download config" action, as planned in plans/ros2_interface.md (awaiting approval)
 
 ---
 
@@ -76,7 +77,7 @@
 - Batch actions: "Center All", "Zero All" buttons above cards
 - WebSocket migration if polling latency becomes an issue
 - LittleFS for HTML if PROGMEM gets too large
-- Preset positions / simple motion sequences for testing
+- Preset positions / simple motion sequences for testing (record and play over USB exists: tools/record_play.py)
 - Visual warnings for over-temperature / over-load
 - Mouse Test: Touch/mobile support (pinch for scroll, drag for X/Y)
 - Mouse Test: Save axis assignments to NVS
