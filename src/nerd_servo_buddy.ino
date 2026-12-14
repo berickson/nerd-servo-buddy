@@ -3,6 +3,8 @@ const char* ap_pwd  = "12345678";
 
 #include "wifi_credentials.h"
 
+static constexpr uint32_t usb_baud = 921600;  // shared by debug text and the host protocol
+
 static constexpr int S_RXD = 18;
 static constexpr int S_TXD = 19;
 
@@ -31,12 +33,13 @@ static constexpr int client_interval    = 1;
 #include "rgb_ctrl.h"
 #include "preferences_config.h"
 #include "sts_ctrl.h"
+#include "host_link.h"
 #include "connect.h"
 #include "board_dev.h"
 
 
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(usb_baud);
   while(!Serial) {}
 
   get_mac();

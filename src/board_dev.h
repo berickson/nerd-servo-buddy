@@ -142,14 +142,17 @@ void init_board_dev(){
 void info_update_threading(void *pv_parameter){
   unsigned long last_screen = 0;
   while(1){
-    // Handle rescan requests from the web UI
-    if(search_cmd){
-      ping_all(true);
-    }
+    // While a host drives the servos, it owns the bus and refreshes the telemetry buffers
+    if(!host_is_active()){
+      // Handle rescan requests from the web UI
+      if(search_cmd){
+        ping_all(true);
+      }
 
-    // Poll telemetry for all detected servos
-    for(int i = 0; i < search_num; i++){
-      get_feedback(list_id[i]);
+      // Poll telemetry for all detected servos
+      for(int i = 0; i < search_num; i++){
+        get_feedback(list_id[i]);
+      }
     }
     // Update screen/wifi at a slower rate (every 500ms)
     unsigned long now = millis();
@@ -174,4 +177,5 @@ void client_threading(void *pv_parameter){
 void init_threads(){
   xTaskCreatePinnedToCore(&info_update_threading, "InfoUpdate", 8192, NULL, 5, &screen_update_handle, ARDUINO_RUNNING_CORE);
   xTaskCreate(&client_threading, "Client", 8192, NULL, 5, &client_cmd_handle);
-}
+  init_host_link();
+}

@@ -2,6 +2,17 @@
 
 ## Remaining Work
 
+### Host Protocol (for so-arm ROS 2 driver) — WRITTEN, NOT YET BUILT
+
+- Spec: docs/host_protocol.md. Code: src/host_protocol.h, src/host_link.h, tools/host_link.py
+- `sync_read_block()` added to lib/nerd-bus-servo (needs committing there)
+- USB serial is now 921600 baud (monitor_speed updated)
+- Link-loss failsafe: freeze at read position, lower torque limit, gripper keeps torque, latched until cleared
+- STS and SCS supported (per-servo detected type); SCS failsafe is freeze + latch only
+- To verify on hardware (SCS0009 gimbal first): build/flash, `tools/host_link.py PORT ping`, `monitor`, `hold --nudge ID:30`, Ctrl-C to trip the failsafe, `release`
+
+---
+
 ### Phase 5: Config Section — IN PROGRESS
 
 **5.2 — EEPROM Lock/Unlock**

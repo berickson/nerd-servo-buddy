@@ -18,3 +18,4 @@ Features:
 - Angle limits and torque safety
 - RGB LED status indicator
 - JSON API for programmatic access
+- Binary host protocol over USB serial for driving servos from a PC or ROS 2 ([docs/host_protocol.md](docs/host_protocol.md))
