@@ -96,7 +96,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;heigh
 .slider-bounds span{font-size:10px;color:var(--faint);font-family:var(--mono)}
 
 /* Actual marker on slider */
-.actual-marker{position:absolute;top:0;width:3px;height:10px;background:var(--green);border-radius:1px;opacity:0.8;pointer-events:none;transition:left 0.3s}
+.actual-marker{position:absolute;top:0;width:3px;height:10px;background:var(--green);border-radius:1px;opacity:0.8;pointer-events:none}
 .limit-marker{position:absolute;top:-2px;width:2px;height:14px;border-radius:1px;opacity:0.6;pointer-events:none;transition:left 0.3s}
 .limit-min{background:var(--orange)}
 .limit-max{background:var(--orange)}
@@ -186,6 +186,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;heigh
     <div class="hdr-dot" id="connDot"></div>
     <span class="hdr-name">SERVO BUDDY</span>
     <span class="hdr-sub">ESP32</span>
+    <span class="hdr-sub" id="rateLbl" title="Telemetry updates per second"></span>
   </div>
   <div style="display:flex;gap:6px">
     <button class="scan-btn" id="mtBtn" onclick="toggle_mouse_test()">Mouse Test</button>
@@ -241,6 +242,19 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;heigh
 'use strict';
 var servos=[],poll_timer=null,scanning=false;
 
+function api_done(path,done,cb){
+  var x=new XMLHttpRequest(),finished=false;
+  function end(){if(!finished){finished=true;done()}}
+  x.onreadystatechange=function(){
+    if(x.readyState===4){
+      if(x.status===200){try{cb(JSON.parse(x.responseText))}catch(e){}}
+      else{set_conn(false)}
+      end();
+    }
+  };
+  x.ontimeout=end;x.onerror=end;
+  x.open('GET',path,true);x.timeout=3000;x.send();
+}
 function api(path,cb){
   var x=new XMLHttpRequest();
   x.onreadystatechange=function(){
@@ -298,19 +312,48 @@ function make_servo(s,old){
 function servo_by_id(id){for(var i=0;i<servos.length;i++)if(servos[i].id===id)return servos[i];return null}
 
 // Polling at 500ms
-function start_polling(){if(poll_timer)clearInterval(poll_timer);poll_timer=setInterval(poll_status,100);poll_status()}
-function poll_status(){
-  api('/api/status_all',function(d){
-    if(!d.servos)return;set_conn(true);
-    for(var i=0;i<d.servos.length;i++){
-      var sd=d.servos[i],s=servo_by_id(sd.id);if(!s)continue;
-      s.pos=sd.pos;s.goal=sd.goal;s.speed=sd.speed;s.load=sd.load;
-      s.voltage=sd.voltage;s.temp=sd.temp;s.current=sd.current;s.alarm=sd.alarm||0;
-      s.mode=sd.mode;s.torque=sd.torque;s.range=sd.range;
-      if(!s.inited){s.setpoint=s.pos;s.inited=true;rebuild_card(s)}
-      update_card(s);
-    }
-  });
+// Self-paced polling: the next request goes out only after the previous one finishes (or fails), at most
+// every 100 ms, so requests never queue up and the page never falls behind the servos.
+var poll_gen=0;
+// Telemetry normally arrives on the board's stream (Server-Sent Events, port 81, ~30 per second). If the
+// stream never connects, fall back to polling /api/status_all.
+var stream=null,stream_failed=false,stream_seen=false;
+function start_polling(){
+  if(poll_timer)clearTimeout(poll_timer);poll_gen++;
+  if(!stream&&!stream_failed&&window.EventSource){
+    stream=new EventSource('http://'+location.hostname+':81/');
+    stream.onmessage=function(e){stream_seen=true;try{apply_status(JSON.parse(e.data))}catch(x){}};
+    stream.onerror=function(){
+      set_conn(false);
+      if(!stream_seen){stream.close();stream=null;stream_failed=true;poll_status(poll_gen)}  // never worked: poll instead
+    };                                                                                     // else EventSource retries
+  }
+  if(!stream)poll_status(poll_gen);
+}
+var rate_n=0,rate_t=Date.now();
+function count_update(){
+  rate_n++;var now=Date.now();
+  if(now-rate_t>=1000){var el=document.getElementById('rateLbl');if(el)el.textContent=Math.round(rate_n*1000/(now-rate_t))+' Hz';rate_n=0;rate_t=now}
+}
+function poll_next(gen,started){
+  if(gen!==poll_gen)return;
+  poll_timer=setTimeout(function(){poll_status(gen)},Math.max(0,100-(Date.now()-started)));
+}
+function poll_status(gen){
+  var started=Date.now();
+  api_done('/api/status_all',function(){poll_next(gen,started)},apply_status);
+}
+function apply_status(d){
+  if(!d.servos)return;set_conn(true);
+  for(var i=0;i<d.servos.length;i++){
+    var sd=d.servos[i],s=servo_by_id(sd.id);if(!s)continue;
+    s.pos=sd.pos;s.goal=sd.goal;s.speed=sd.speed;s.load=sd.load;
+    s.voltage=sd.voltage;s.temp=sd.temp;s.current=sd.current;s.alarm=sd.alarm||0;
+    s.mode=sd.mode;s.torque=sd.torque;s.range=sd.range;
+    if(!s.inited){s.setpoint=s.pos;s.inited=true;rebuild_card(s)}
+    update_card(s);
+  }
+  count_update();
 }
 
 function render_all(){
@@ -429,7 +472,7 @@ h+='<div class="limit-marker limit-max" id="lm-max-'+s.id+'" style="left:'+(s.li
   h+='<div class="field-grp"><span class="field-lbl">Max Torque</span>';
   h+='<input type="text" class="field-input" id="cfg-maxtorq-'+s.id+'" value="'+(s.maxTorqueEprom>=0?(s.maxTorqueEprom/10).toFixed(0):'...')+'">';
   h+='<span class="field-lbl">%</span></div>';
-  h+='<span class="help-btn" tabindex="0">?<span class="help-tip">Hard cap on drive duty cycle. Not a protection\u2014always enforced.</span></span>';
+  h+='<span class="help-btn" tabindex="0">?<span class="help-tip">Caps motor torque (100% = full), saved in the servo and loaded as Torque Limit at power-up. Measured on an STS3215 with no load: top speed is unchanged down to 40%, so it limits strength, not speed. Not a protection\u2014always enforced.</span></span>';
   h+='</div>';
   // Protection header
   h+='<div class="prot-hdr" style="margin-top:6px">';

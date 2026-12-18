@@ -21,7 +21,7 @@ IPAddress ip_address;
 byte   wifi_mode;
 int    wifi_rssi;
 
-static constexpr int threading_interval = 50;
+static constexpr int threading_interval = 20;  // telemetry refresh pause; one refresh is a single sync read for STS
 static constexpr int client_interval    = 1;
 
 #if CONFIG_FREERTOS_UNICORE

@@ -131,6 +131,83 @@ void get_feedback(byte servo_id) {
 }
 
 
+// Telemetry for every listed servo with as few bus transactions as possible:
+//   STS: one sync read of registers 33-70 for all of them (mode, torque, goal, position, speed, load,
+//        voltage, temperature, alarm bits, current), instead of ten single reads per servo.
+//   SCS: one read of registers 40-65 per servo, plus its angle limits for the mode (SCS has no mode
+//        register; 0/0 limits mean motor mode).
+// Decoding matches the library's single-register readers. A servo that does not answer keeps its old values.
+namespace feedback {
+constexpr int batch = 10;  // IDs per sync_read_block call (ServoBusApi::max_servo_count, which is private)
+constexpr uint8_t sts_start = 33, sts_len = 70 - 33 + 1;
+constexpr uint8_t sc_start = 40, sc_len = 65 - 40 + 1;
+
+uint16_t u16(const uint8_t* b, bool sts) { return sts ? uint16_t(b[0] | (b[1] << 8)) : uint16_t((b[0] << 8) | b[1]); }
+int16_t sign_bit(uint16_t raw, int bit, uint16_t mask) { return (raw & (1u << bit)) ? -int16_t(raw & mask) : int16_t(raw & mask); }
+
+// block[0] is register `start`.
+void store(uint8_t id, const uint8_t* block, uint8_t start, bool sts) {
+  auto at = [&](uint8_t reg) { return &block[reg - start]; };
+  torque_list[id] = *at(40) != 0;
+  goal_read[id] = u16(at(42), sts);
+  pos_read[id] = u16(at(56), sts);
+  speed_read[id] = sign_bit(u16(at(58), sts), 15, 0x7FFF);
+  load_read[id] = sign_bit(u16(at(60), sts), 10, 0x03FF);
+  voltage_read[id] = *at(62);
+  temp_read[id] = *at(63);
+  alarm_read[id] = *at(65);
+  if (sts) {
+    mode_read[id] = *at(33);
+    int16_t raw_current = sign_bit(u16(at(69), sts), 15, 0x7FFF);
+    current_read[id] = (raw_current * 65) / 10;  // 6.5 mA per unit, as ServoBusApi::read_current
+  }
+}
+}  // namespace feedback
+
+void refresh_feedback_all() {
+  uint8_t sts_ids[feedback::batch];
+  int sts_count = 0;
+  xSemaphoreTake(servo_bus_mutex, portMAX_DELAY);
+  for (int i = 0; i < search_num; i++) {
+    uint8_t id = list_id[i];
+    auto* s = servo_for_id(id);
+    if (s->type() == ServoBusApi::ServoType::STS) {
+      // sync_read_block takes up to max_servo_count IDs per call; flush when full.
+      sts_ids[sts_count++] = id;
+      if (sts_count < feedback::batch) continue;
+    } else {
+      servo_bus.set_servo_type(s->type());
+      uint8_t* data = servo_bus.read_register(id, static_cast<ServoBusApi::Register>(feedback::sc_start), feedback::sc_len);
+      if (data) {
+        uint8_t block[feedback::sc_len];
+        memcpy(block, data, feedback::sc_len);
+        feedback::store(id, block, feedback::sc_start, false);
+        auto mode = s->read_mode();
+        if (mode) mode_read[id] = *mode;
+      }
+      continue;
+    }
+    // A full batch of STS IDs: read it now.
+    uint8_t out[feedback::batch * feedback::sts_len];
+    bool received[feedback::batch];
+    servo_bus.set_servo_type(ServoBusApi::ServoType::STS);
+    servo_bus.sync_read_block(sts_ids, sts_count, feedback::sts_start, feedback::sts_len, out, received);
+    for (int j = 0; j < sts_count; j++)
+      if (received[j]) feedback::store(sts_ids[j], &out[j * feedback::sts_len], feedback::sts_start, true);
+    sts_count = 0;
+  }
+  if (sts_count > 0) {
+    uint8_t out[feedback::batch * feedback::sts_len];
+    bool received[feedback::batch];
+    servo_bus.set_servo_type(ServoBusApi::ServoType::STS);
+    servo_bus.sync_read_block(sts_ids, sts_count, feedback::sts_start, feedback::sts_len, out, received);
+    for (int j = 0; j < sts_count; j++)
+      if (received[j]) feedback::store(sts_ids[j], &out[j * feedback::sts_len], feedback::sts_start, true);
+  }
+  xSemaphoreGive(servo_bus_mutex);
+}
+
+
 void init_servo() {
   servo_bus_mutex = xSemaphoreCreateMutex();
 

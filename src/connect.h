@@ -13,6 +13,92 @@ void handle_root() {
 }
 
 
+// Telemetry for every listed servo, as served by /api/status_all and pushed on the stream.
+String status_json(){
+  String json = "{\"servos\":[";
+  for(int i = 0; i < search_num; i++){
+    if(i > 0) json += ",";
+    uint8_t id = list_id[i];
+    Servo* s = servos[id];
+    bool is_sts = s && (s->type() == ServoBusApi::ServoType::STS);
+    json += "{\"id\":" + String(id);
+    json += ",\"type\":\"" + String(is_sts ? "STS" : "SC") + "\"";
+    json += ",\"pos\":" + String(pos_read[id]);
+    json += ",\"goal\":" + String(goal_read[id]);
+    json += ",\"speed\":" + String(speed_read[id]);
+    json += ",\"load\":" + String(load_read[id]);
+    json += ",\"voltage\":" + String(float(voltage_read[id]) / 10.0, 1);
+    json += ",\"temp\":" + String(temp_read[id]);
+    json += ",\"current\":" + String(current_read[id]);
+    json += ",\"mode\":" + String(mode_read[id]);
+    json += ",\"torque\":" + String(torque_list[id] ? "true" : "false");
+    json += ",\"range\":" + String(s ? s->full_range() : (int)servo_digital_range);
+    json += ",\"alarm\":" + String(alarm_read[id]);
+    json += "}";
+  }
+  json += "]}";
+  return json;
+}
+
+// Telemetry stream on port 81 (Server-Sent Events). The page keeps one connection open and the board pushes
+// status_json() stream_hz times a second, instead of the page opening a new connection for every poll (the web
+// server closes each connection, which costs 50-80 ms per request over Wi-Fi). Frames are sent without
+// blocking: if a client's socket is full, that client misses the frame.
+#include <lwip/sockets.h>
+constexpr int stream_port = 81;
+constexpr int stream_hz = 30;
+constexpr int max_stream_clients = 4;
+NetworkServer stream_server(stream_port);
+NetworkClient stream_clients[max_stream_clients];
+
+void accept_stream_client(){
+  NetworkClient c = stream_server.accept();
+  if(!c) return;
+  // Discard the request headers (up to the blank line, or 200 ms).
+  unsigned long t0 = millis();
+  int line_len = 0;
+  while(c.connected() && millis() - t0 < 200){
+    if(!c.available()){ delay(1); continue; }
+    char ch = c.read();
+    if(ch == '\n'){ if(line_len == 0) break; line_len = 0; }
+    else if(ch != '\r') line_len++;
+  }
+  for(auto& slot : stream_clients){
+    if(slot && slot.connected()) continue;
+    slot.stop();
+    c.setNoDelay(true);
+    c.print("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
+            "Access-Control-Allow-Origin: *\r\nConnection: keep-alive\r\n\r\n");
+    slot = c;
+    return;
+  }
+  c.stop();  // all slots busy
+}
+
+void stream_threading(void* pv_parameter){
+  stream_server.begin();
+  stream_server.setNoDelay(true);
+  TickType_t last_wake = xTaskGetTickCount();
+  while(1){
+    accept_stream_client();
+    bool any = false;
+    for(auto& c : stream_clients){
+      if(c && !c.connected()) c.stop();
+      if(c) any = true;
+    }
+    if(any){
+      String msg = "data: " + status_json() + "\n\n";
+      for(auto& c : stream_clients){
+        if(!c) continue;
+        int sent = send(c.fd(), msg.c_str(), msg.length(), MSG_DONTWAIT);
+        if(sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;  // full: skip this frame
+        if(sent != (int)msg.length()) c.stop();  // error or partial frame: drop; the browser reconnects
+      }
+    }
+    vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(1000 / stream_hz));
+  }
+}
+
 void init_web_ctrl_server(){
   server.on("/", handle_root);
 
@@ -46,29 +132,7 @@ void init_web_ctrl_server(){
   });
 
   server.on("/api/status_all", [](){
-    String json = "{\"servos\":[";
-    for(int i = 0; i < search_num; i++){
-      if(i > 0) json += ",";
-      uint8_t id = list_id[i];
-      Servo* s = servos[id];
-      bool is_sts = s && (s->type() == ServoBusApi::ServoType::STS);
-      json += "{\"id\":" + String(id);
-      json += ",\"type\":\"" + String(is_sts ? "STS" : "SC") + "\"";
-      json += ",\"pos\":" + String(pos_read[id]);
-      json += ",\"goal\":" + String(goal_read[id]);
-      json += ",\"speed\":" + String(speed_read[id]);
-      json += ",\"load\":" + String(load_read[id]);
-      json += ",\"voltage\":" + String(float(voltage_read[id]) / 10.0, 1);
-      json += ",\"temp\":" + String(temp_read[id]);
-      json += ",\"current\":" + String(current_read[id]);
-      json += ",\"mode\":" + String(mode_read[id]);
-      json += ",\"torque\":" + String(torque_list[id] ? "true" : "false");
-      json += ",\"range\":" + String(s ? s->full_range() : (int)servo_digital_range);
-      json += ",\"alarm\":" + String(alarm_read[id]);
-      json += "}";
-    }
-    json += "]}";
-    server.send(200, "application/json", json);
+    server.send(200, "application/json", status_json());
   });
 
   server.on("/api/setpos", [](){
@@ -256,11 +320,16 @@ void init_web_ctrl_server(){
     const int lim_min = limits->min_angle, lim_max = limits->max_angle;
     // 0..range means no limits; 0/0 puts STS servos in multi-turn mode. Neither has stops to move.
     const bool has_limits = !(lim_min == 0 && (lim_max == range || lim_max == 0));
-    const int here_offset = *offset + (*present - 2048);
+    // Reported positions wrap at 0/4096, so offsets and shifts are only defined modulo 4096. Bring them into
+    // -2048..2047. The register holds only -2047..2047; for -2048 (raw position exactly 0) use -2047, which
+    // leaves that position reading 2047, one step off center.
+    auto wrap = [](int v) { v %= 4096; if(v > 2047) v -= 4096; if(v < -2048) v += 4096; return v; };
+    int here_wrapped = wrap(*offset + (*present - 2048));
+    const int here_offset = here_wrapped < -ServoBusApi::max_offset ? -ServoBusApi::max_offset : here_wrapped;
 
     // What an action does: the new offset, how far reported positions move, and the shifted limits.
     auto describe = [&](int new_offset) {
-      int shift = *offset - new_offset;
+      int shift = wrap(*offset - new_offset);
       int smin = lim_min + shift, smax = lim_max + shift;
       bool offset_ok = new_offset >= -ServoBusApi::max_offset && new_offset <= ServoBusApi::max_offset;
       bool shift_ok = smin >= 0 && smax <= range;
@@ -296,7 +365,7 @@ void init_web_ctrl_server(){
       server.send(400, "application/json", "{\"error\":\"angle limits are set: pass limits=shift or limits=keep\"}");
       return;
     }
-    int shift = *offset - new_offset;
+    int shift = wrap(*offset - new_offset);
     bool do_shift = has_limits && lim == "shift" && shift != 0;
     int smin = lim_min + shift, smax = lim_max + shift;
     if(do_shift && (smin < 0 || smax > range)){
@@ -544,6 +613,7 @@ void init_web_ctrl_server(){
   // Start server
   server.begin();
   Serial.println("Server Starts.");
+  xTaskCreate(&stream_threading, "Stream", 6144, NULL, 4, NULL);
 }
 
 
@@ -554,6 +624,8 @@ void init_web_server(){
 
 void get_mac(){
   WiFi.mode(WIFI_AP_STA);
+  // Modem sleep (the default) adds tens to hundreds of ms to every web request; the board runs on servo power.
+  WiFi.setSleep(false);
   mac_address = WiFi.macAddress();
   Serial.print("MAC:");
   Serial.println(WiFi.macAddress());

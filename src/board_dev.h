@@ -149,10 +149,8 @@ void info_update_threading(void *pv_parameter){
         ping_all(true);
       }
 
-      // Poll telemetry for all detected servos
-      for(int i = 0; i < search_num; i++){
-        get_feedback(list_id[i]);
-      }
+      // Poll telemetry for all detected servos (one sync read for all STS servos)
+      refresh_feedback_all();
     }
     // Update screen/wifi at a slower rate (every 500ms)
     unsigned long now = millis();
