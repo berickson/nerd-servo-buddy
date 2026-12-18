@@ -294,8 +294,11 @@ function poll_scan_done(){
   });
 }
 function initial_load(){
-  api('/api/scan',function(d){
-    if(d.servos&&d.servos.length>0){servos=d.servos.map(function(s){return make_servo(s,null)});render_all();start_polling();load_torque_limits();load_angle_limits()}
+  // Retry until the servo list arrives: one dropped request used to leave 'No servos found' up for good.
+  var got=false;
+  api_done('/api/scan',function(){if(!got)setTimeout(initial_load,1000)},function(d){
+    if(!d.servos)return;got=true;
+    if(d.servos.length>0){servos=d.servos.map(function(s){return make_servo(s,null)});render_all();start_polling();load_torque_limits();load_angle_limits()}
     set_conn(true);
   });
 }
@@ -364,6 +367,9 @@ function render_all(){
 }
 
 function build_card(s){
+  // A rebuilt card starts with Config collapsed and its inputs fresh: reload them from the servo on the next
+  // open, so a Save never sends blank checkboxes or '...' fields (this once wiped a servo's protection bits).
+  s.safetyLoaded=false;s.tuningLoaded=false;
   var div=document.createElement('div');div.className='card';div.id='card-'+s.id;
   var isM=(s.mode===3),h='';
 
@@ -429,10 +435,10 @@ h+='<div class="limit-marker limit-max" id="lm-max-'+s.id+'" style="left:'+(s.li
   h+='<div class="field-grp"><span class="field-lbl">Speed</span>';
   h+='<input type="text" class="field-input" id="spd-'+s.id+'" value="'+s.speedSet+'" onblur="commit_speed('+s.id+',this)" onkeydown="if(event.key===\'Enter\')this.blur()"></div>';
   if(s.type==='STS'){
-    var tlWarn=s.torqueLimit===1023||s.torqueLimit===-1;
     h+='<div class="field-grp"><span class="field-lbl">Torque Limit</span>';
-    h+='<input type="text" class="field-input'+(tlWarn?' warn':'')+'" id="tl-inp-'+s.id+'" value="'+(s.torqueLimit>=0?(s.torqueLimit/10.23).toFixed(0):'...')+'" onblur="commit_torque_limit('+s.id+',this)" onkeydown="if(event.key===\'Enter\')this.blur()">';
-    h+='<span class="field-lbl">%</span></div>';
+    h+='<input type="text" class="field-input" id="tl-inp-'+s.id+'" value="'+(s.torqueLimit>=0?(s.torqueLimit/10).toFixed(0):'...')+'" onblur="commit_torque_limit('+s.id+',this)" onkeydown="if(event.key===\'Enter\')this.blur()">';
+    h+='<span class="field-lbl">%</span>';
+    h+='<span class="help-btn" tabindex="0">?<span class="help-tip">Live torque cap, lost at power-off. Cannot go above Max Torque (in Config); power-up and saving Max Torque both set it to Max Torque.</span></span></div>';
   }
   h+='</div>';
 
@@ -472,7 +478,7 @@ h+='<div class="limit-marker limit-max" id="lm-max-'+s.id+'" style="left:'+(s.li
   h+='<div class="field-grp"><span class="field-lbl">Max Torque</span>';
   h+='<input type="text" class="field-input" id="cfg-maxtorq-'+s.id+'" value="'+(s.maxTorqueEprom>=0?(s.maxTorqueEprom/10).toFixed(0):'...')+'">';
   h+='<span class="field-lbl">%</span></div>';
-  h+='<span class="help-btn" tabindex="0">?<span class="help-tip">Caps motor torque (100% = full), saved in the servo and loaded as Torque Limit at power-up. Measured on an STS3215 with no load: top speed is unchanged down to 40%, so it limits strength, not speed. Not a protection\u2014always enforced.</span></span>';
+  h+='<span class="help-btn" tabindex="0">?<span class="help-tip">Caps motor torque (100% = full), saved in the servo. Saving (and every power-up) sets Torque Limit to this, and Torque Limit cannot go above it. Measured on an STS3215: no-load top speed is unchanged down to 40%; at 10% moves still finish but accelerate slowly. Not a protection\u2014always enforced.</span></span>';
   h+='</div>';
   // Protection header
   h+='<div class="prot-hdr" style="margin-top:6px">';
@@ -489,8 +495,8 @@ h+='<div class="limit-marker limit-max" id="lm-max-'+s.id+'" style="left:'+(s.li
   h+='<input type="text" class="field-input" style="width:42px" id="cfg-maxtemp-'+s.id+'" value="'+(s.maxTemp>=0?s.maxTemp:'...')+'">';
   h+='<span class="field-lbl">\u00b0C</span>';
   h+='</div>';
-  h+='<input type="checkbox" class="prot-chk" id="cut-temp-'+s.id+'">';
-  h+='<input type="checkbox" class="prot-chk" id="led-temp-'+s.id+'">';
+  h+='<input type="checkbox" class="prot-chk" id="cut-temp-'+s.id+'"'+chk(s.unloadBits,4)+'>';
+  h+='<input type="checkbox" class="prot-chk" id="led-temp-'+s.id+'"'+chk(s.ledBits,4)+'>';
   h+='<span class="help-btn" tabindex="0">?<span class="help-tip">Triggers when motor temperature exceeds threshold.</span></span>';
   h+='</div>';
   // Voltage (bit0=1)
@@ -502,8 +508,8 @@ h+='<div class="limit-marker limit-max" id="lm-max-'+s.id+'" style="left:'+(s.li
   h+='<input type="text" class="field-input" style="width:42px" id="cfg-maxv-'+s.id+'" value="'+(s.maxVoltage>=0?(s.maxVoltage/10).toFixed(1):'...')+'">';
   h+='<span class="field-lbl">V</span>';
   h+='</div>';
-  h+='<input type="checkbox" class="prot-chk" id="cut-volt-'+s.id+'">';
-  h+='<input type="checkbox" class="prot-chk" id="led-volt-'+s.id+'">';
+  h+='<input type="checkbox" class="prot-chk" id="cut-volt-'+s.id+'"'+chk(s.unloadBits,1)+'>';
+  h+='<input type="checkbox" class="prot-chk" id="led-volt-'+s.id+'"'+chk(s.ledBits,1)+'>';
   h+='<span class="help-btn" tabindex="0">?<span class="help-tip">Triggers when supply voltage is outside min\u2013max range. Cut is OFF by default (LED only).</span></span>';
   h+='</div>';
   // Current (bit3=8) - STS only
@@ -516,8 +522,8 @@ h+='<div class="limit-marker limit-max" id="lm-max-'+s.id+'" style="left:'+(s.li
   h+='<input type="text" class="field-input" style="width:42px" id="cfg-overcurtime-'+s.id+'" value="'+(s.overcurrentTime>=0?(s.overcurrentTime/100).toFixed(1):'...')+'">';
   h+='<span class="field-lbl">s</span>';
   h+='</div>';
-  h+='<input type="checkbox" class="prot-chk" id="cut-cur-'+s.id+'">';
-  h+='<input type="checkbox" class="prot-chk" id="led-cur-'+s.id+'">';
+  h+='<input type="checkbox" class="prot-chk" id="cut-cur-'+s.id+'"'+chk(s.unloadBits,8)+'>';
+  h+='<input type="checkbox" class="prot-chk" id="led-cur-'+s.id+'"'+chk(s.ledBits,8)+'>';
   h+='<span class="help-btn" tabindex="0">?<span class="help-tip">Triggers when motor current exceeds threshold for the given duration. Default 3250mA / 2.0s.</span></span>';
   h+='</div>';
   }
@@ -533,25 +539,25 @@ h+='<div class="limit-marker limit-max" id="lm-max-'+s.id+'" style="left:'+(s.li
   h+='<input type="text" class="field-input" style="width:38px" id="cfg-prottorq-'+s.id+'" value="'+(s.protTorque>=0?s.protTorque:'...')+'">';
   h+='<span class="field-lbl">%</span>';
   h+='</div>';
-  h+='<input type="checkbox" class="prot-chk" id="cut-ol-'+s.id+'">';
-  h+='<input type="checkbox" class="prot-chk" id="led-ol-'+s.id+'">';
-  h+='<span class="help-btn" tabindex="0">?<span class="help-tip">If drive duty cycle exceeds threshold % for the duration, output drops to lower %. Both are % of max drive output.</span></span>';
+  h+='<input type="checkbox" class="prot-chk" id="cut-ol-'+s.id+'"'+chk(s.unloadBits,32)+'>';
+  h+='<input type="checkbox" class="prot-chk" id="led-ol-'+s.id+'"'+chk(s.ledBits,32)+'>';
+  h+='<span class="help-btn" tabindex="0">?<span class="help-tip">Trips when the load reading stays above the first % (of max torque) for the time (up to 2.54 s). With CUT checked, output drops to the second % while it lasts (torque stays on); unchecked, it only raises the alarm. It clears by itself once the load drops, e.g. after a goal away from the obstruction. Measured on an STS3215: fast moves with no load read up to ~23% load.</span></span>';
   h+='</div>';
   // Angle (bit4=16) - STS only
   if(isSTS){
   h+='<div class="prot-row">';
   h+='<span class="prot-lbl">Angle</span>';
   h+='<div class="prot-fields"></div>';
-  h+='<input type="checkbox" class="prot-chk" id="cut-ang-'+s.id+'">';
-  h+='<input type="checkbox" class="prot-chk" id="led-ang-'+s.id+'">';
+  h+='<input type="checkbox" class="prot-chk" id="cut-ang-'+s.id+'"'+chk(s.unloadBits,16)+'>';
+  h+='<input type="checkbox" class="prot-chk" id="led-ang-'+s.id+'"'+chk(s.ledBits,16)+'>';
   h+='<span class="help-btn" tabindex="0">?<span class="help-tip">Triggers if position goes outside configured angle limits.</span></span>';
   h+='</div>';
   // Sensor (bit1=2)
   h+='<div class="prot-row">';
   h+='<span class="prot-lbl">Sensor</span>';
   h+='<div class="prot-fields"></div>';
-  h+='<input type="checkbox" class="prot-chk" id="cut-sens-'+s.id+'">';
-  h+='<input type="checkbox" class="prot-chk" id="led-sens-'+s.id+'">';
+  h+='<input type="checkbox" class="prot-chk" id="cut-sens-'+s.id+'"'+chk(s.unloadBits,2)+'>';
+  h+='<input type="checkbox" class="prot-chk" id="led-sens-'+s.id+'"'+chk(s.ledBits,2)+'>';
   h+='<span class="help-btn" tabindex="0">?<span class="help-tip">Triggers if the magnetic encoder sensor has an error.</span></span>';
   h+='</div>';
   }
@@ -637,6 +643,7 @@ function update_card(s){
   el=document.getElementById('mk-'+s.id);if(el)el.style.left=calc_pct(s.pos,s.range)+'%';
   el=document.getElementById('sp-'+s.id);if(el&&document.activeElement!==el)el.value=s.setpoint;
 }
+function chk(bits,b){return bits>=0&&(bits&b)?' checked':''}
 function rebuild_card(s){var old=document.getElementById('card-'+s.id);if(!old)return;old.parentNode.replaceChild(build_card(s),old)}
 
 var slT={};
@@ -699,9 +706,11 @@ function commit_speed(id,el){
 function commit_torque_limit(id,el){
   var s=servo_by_id(id);if(!s)return;
   var pct=Math.max(0,Math.min(100,parseFloat(el.value)||0));
-  var v=Math.round(pct*10.23);s.torqueLimit=v;el.value=pct.toFixed(0);
-  el.className='field-input'+(v>=1023?' warn':'');
-  api('/api/torque_limit?id='+id+'&value='+v,function(){});
+  var v=Math.round(pct*10);
+  api('/api/torque_limit?id='+id+'&value='+v,function(d){
+    if(d.value===undefined){el.value=s.torqueLimit>=0?(s.torqueLimit/10).toFixed(0):'...';return}
+    s.torqueLimit=d.value;el.value=(d.value/10).toFixed(0);  // capped at Max Torque by the firmware
+  });
 }
 
 function send_pos(id,pos){var s=servo_by_id(id);var spd=s?s.speedSet:5000;var x=new XMLHttpRequest();x.open('GET','/api/setpos?id='+id+'&pos='+pos+'&speed='+spd,true);x.send()}
@@ -710,7 +719,7 @@ function send_pos(id,pos){var s=servo_by_id(id);var spd=s?s.speedSet:5000;var x=
 function load_torque_limits(){
   for(var i=0;i<servos.length;i++){
     if(servos[i].type==='STS')(function(s){
-      api('/api/torque_limit?id='+s.id,function(d){if(d.value!==undefined){s.torqueLimit=d.value;var el=document.getElementById('tl-inp-'+s.id);if(el){el.value=(d.value/10.23).toFixed(0);el.className='field-input'+(d.value>=1023?' warn':'')}}});
+      api('/api/torque_limit?id='+s.id,function(d){if(d.value!==undefined){s.torqueLimit=d.value;var el=document.getElementById('tl-inp-'+s.id);if(el)el.value=(d.value/10).toFixed(0)}});
     })(servos[i]);
   }
 }
@@ -888,7 +897,7 @@ function save_safety(id){
   var url='/api/safety?id='+id+'&max_temp='+mt+'&max_voltage='+maxv+'&min_voltage='+minv+'&max_torque='+mtq+'&prot_torque='+pt+'&prot_time='+ptm+'&overload_torque='+ol+'&unload='+unload+'&led_alarm='+led;
   if(isSTS)url+='&prot_current='+pc+'&overcurrent_time='+oct;
   api(url,function(d){
-    if(d.ok){flash_status('cfg-safety-ok-'+id,'Saved \u2713');load_safety_for(s)}
+    if(d.ok){flash_status('cfg-safety-ok-'+id,'Saved \u2713');load_safety_for(s);load_torque_limits()}
     else{flash_status('cfg-safety-ok-'+id,'Error \u2717')}
   });
 }

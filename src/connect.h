@@ -228,13 +228,18 @@ void init_web_ctrl_server(){
     }
     auto* sts = static_cast<STSServo*>(servos[id]);
     if(server.hasArg("value")){
-      int val = server.arg("value").toInt();
-      if(val < 0) val = 0;
-      if(val > 1023) val = 1023;
+      // Never above the servo's saved Max Torque (reg 16): the servo itself doesn't enforce it.
+      int val = constrain(server.arg("value").toInt(), 0, 1000);
       xSemaphoreTake(servo_bus_mutex, portMAX_DELAY);
-      sts->set_torque_limit((uint16_t)val);
+      auto max_torque = servo_bus.read_word(id, ServoBusApi::Register::max_torque_limit_l);
+      bool ok = max_torque.has_value();
+      if(ok){
+        if(val > *max_torque) val = *max_torque;
+        ok = sts->set_torque_limit((uint16_t)val);
+      }
       xSemaphoreGive(servo_bus_mutex);
-      server.send(200, "application/json", "{\"ok\":true}");
+      if(ok) server.send(200, "application/json", "{\"ok\":true,\"value\":" + String(val) + "}");
+      else server.send(500, "application/json", "{\"error\":\"write failed\"}");
     } else {
       xSemaphoreTake(servo_bus_mutex, portMAX_DELAY);
       uint16_t val = sts->read_torque_limit();
@@ -530,6 +535,8 @@ void init_web_ctrl_server(){
         cfg.led_alarm_conditions = constrain(server.arg("led_alarm").toInt(), 0, 63);
         xSemaphoreTake(servo_bus_mutex, portMAX_DELAY);
         ok = sts->write_safety_config(cfg);
+        // The servo loads Max Torque into Torque Limit only at power-up; apply it now too.
+        if(ok) ok = sts->set_torque_limit(cfg.max_torque);
         xSemaphoreGive(servo_bus_mutex);
       } else {
         auto* sc = static_cast<SCServo*>(servos[id]);
