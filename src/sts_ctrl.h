@@ -214,6 +214,13 @@ void set_servo_torque(byte servo_id, uint8_t enable_cmd) {
   auto* s = servo_for_id(servo_id);
   xSemaphoreTake(servo_bus_mutex, portMAX_DELAY);
   if (enable_cmd) {
+    // The servo drives to its goal register when torque comes on. That register can be stale (the servo
+    // was moved by hand, or its center offset changed), so make the goal the present position first.
+    auto present = s->read_encoder_angle();
+    if (present) {
+      servo_bus.set_servo_type(s->type());
+      servo_bus.write_word(servo_id, ServoBusApi::Register::goal_position_l, static_cast<uint16_t>(*present));
+    }
     s->enable_torque();
   } else {
     s->disable_torque();

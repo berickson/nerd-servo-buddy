@@ -410,6 +410,19 @@ h+='<div class="limit-marker limit-max" id="lm-max-'+s.id+'" style="left:'+(s.li
   h+='<span class="cfg-status" id="cfg-lim-ok-'+s.id+'">Saved \u2713</span>';
   h+='</div>';
 
+  // Center offset (STS only)
+  if(s.type==='STS'){
+  h+='<div class="cfg-row" style="margin-top:4px">';
+  h+='<div class="field-grp"><span class="field-lbl">Center Offset</span>';
+  h+='<span class="field-lbl" id="cfg-ofs-'+s.id+'">'+(s.centerOffset!==undefined?s.centerOffset:'...')+'</span></div>';
+  h+='<button class="cfg-save" onclick="center_start('+s.id+',\'here\')">Set Center Here</button>';
+  h+='<button class="cfg-save" onclick="center_start('+s.id+',\'clear\')">Clear</button>';
+  h+='<span class="help-btn" tabindex="0">?<span class="help-tip">Set Center Here makes the present position read 2048, saved in the servo. Clear sets the offset back to 0. Every position the servo reports moves, so redo any calibration that stores this servo\u2019s positions. Torque must be off.</span></span>';
+  h+='<span class="cfg-status" id="cfg-ctr-ok-'+s.id+'"></span>';
+  h+='</div>';
+  h+='<div class="cfg-row" id="cfg-ctr-ask-'+s.id+'" style="display:none"></div>';
+  }
+
   // Safety config (STS and SC)
   var isSTS=s.type==='STS';
   h+='<div class="cfg-row" style="margin-top:4px">';
@@ -683,6 +696,7 @@ function toggle_cfg(id){
     if(s.limMin<0)load_angle_limits_for(s);
     if(!s.safetyLoaded)load_safety_for(s);
     if(!s.tuningLoaded)load_tuning_for(s);
+    if(s.centerOffset===undefined)load_center_for(s);
   }
 }
 function load_angle_limits_for(s){
@@ -704,6 +718,54 @@ function flash_status(elId,msg){
   var el=document.getElementById(elId);if(!el)return;
   el.textContent=msg;el.classList.add('show');
   setTimeout(function(){el.classList.remove('show')},2000);
+}
+
+// Center offset (STS): preview with /api/center, then ask what to do with the limits if any are set.
+function load_center_for(s){
+  if(s.type!=='STS')return;
+  api('/api/center?id='+s.id,function(d){
+    if(d.offset!==undefined){s.centerOffset=d.offset;var el=document.getElementById('cfg-ofs-'+s.id);if(el)el.textContent=d.offset}
+  });
+}
+function center_start(id,action){
+  var s=servo_by_id(id);if(!s)return;
+  center_cancel(id);
+  api('/api/center?id='+id,function(d){
+    if(d.offset===undefined){flash_status('cfg-ctr-ok-'+id,'Error \u2717');return}
+    s.centerOffset=d.offset;var el=document.getElementById('cfg-ofs-'+id);if(el)el.textContent=d.offset;
+    if(d.torque){flash_status('cfg-ctr-ok-'+id,'Torque off first');return}
+    var p=d[action];
+    if(!p.offset_ok){flash_status('cfg-ctr-ok-'+id,'Offset out of range');return}
+    if(p.position_shift===0){flash_status('cfg-ctr-ok-'+id,'No change');return}
+    var what=action==='here'?'Make the present position ('+d.present+') read 2048':'Clear the center offset ('+d.offset+')';
+    if(!d.has_limits){
+      if(confirm(what+'? Every position #'+id+' reports moves by '+p.position_shift+' steps.'))center_apply(id,action,'');
+      return;
+    }
+    var ask=document.getElementById('cfg-ctr-ask-'+id);if(!ask)return;
+    var h='<span class="field-lbl">'+what+'. Limits '+d.min+'\u2013'+d.max+':</span>';
+    if(p.shift_fits)h+='<button class="cfg-save" onclick="center_apply('+id+',\''+action+'\',\'shift\')">Shift to '+p.shifted_min+'\u2013'+p.shifted_max+'</button>';
+    else h+='<span class="field-lbl">can\u2019t shift (would be '+p.shifted_min+'\u2013'+p.shifted_max+')</span>';
+    h+='<button class="cfg-save danger" onclick="center_apply('+id+',\''+action+'\',\'keep\')">Keep numbers</button>';
+    h+='<button class="cfg-save" onclick="center_cancel('+id+')">Cancel</button>';
+    ask.innerHTML=h;ask.style.display='flex';
+  });
+}
+function center_cancel(id){var a=document.getElementById('cfg-ctr-ask-'+id);if(a){a.style.display='none';a.innerHTML=''}}
+function center_apply(id,action,limits){
+  center_cancel(id);
+  var x=new XMLHttpRequest();
+  x.onreadystatechange=function(){
+    if(x.readyState!==4)return;
+    var d={};try{d=JSON.parse(x.responseText)}catch(e){}
+    var s=servo_by_id(id);
+    if(x.status===200&&d.ok){
+      flash_status('cfg-ctr-ok-'+id,'Saved \u2713');
+      if(s){s.centerOffset=d.offset;var el=document.getElementById('cfg-ofs-'+id);if(el)el.textContent=d.offset;
+        if(d.present>=0)s.setpoint=d.present;load_angle_limits_for(s)}
+    }else{flash_status('cfg-ctr-ok-'+id,d.error||'Error \u2717')}
+  };
+  x.open('GET','/api/center?id='+id+'&action='+action+(limits?'&limits='+limits:''),true);x.timeout=5000;x.send();
 }
 
 function save_limits(id){

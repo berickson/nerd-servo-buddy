@@ -218,6 +218,112 @@ void init_web_ctrl_server(){
     }
   });
 
+  // Center (STS only): permanently change where the servo's position scale sits, by writing its offset.
+  //   GET /api/center?id=N                         preview: present position, offset, limits, and what
+  //                                                each action would do to them
+  //   GET /api/center?id=N&action=here&limits=...  make the present position read 2048
+  //   GET /api/center?id=N&action=clear&limits=... set the offset back to 0
+  // A new offset shifts every reported position, so saved angle limits would point at different physical
+  // angles. When limits are set, `limits` must be `shift` (move them by the same amount, keeping the physical
+  // stops) or `keep` (keep the numbers). Torque must be off, since goals also move with the offset.
+  server.on("/api/center", [](){
+    if(!server.hasArg("id")){
+      server.send(400, "application/json", "{\"error\":\"missing id\"}");
+      return;
+    }
+    int id = server.arg("id").toInt();
+    if(id < 0 || id > 252 || !servos[id]){
+      server.send(404, "application/json", "{\"error\":\"servo not found\"}");
+      return;
+    }
+    if(servos[id]->type() != ServoBusApi::ServoType::STS){
+      server.send(400, "application/json", "{\"error\":\"center offset is supported on STS servos only\"}");
+      return;
+    }
+    auto* sts = static_cast<STSServo*>(servos[id]);
+    xSemaphoreTake(servo_bus_mutex, portMAX_DELAY);
+    auto offset = sts->read_offset();
+    auto present = sts->read_encoder_angle();
+    auto limits = sts->read_angle_limits();
+    servo_bus.set_servo_type(ServoBusApi::ServoType::STS);
+    auto torque = servo_bus.read_byte(id, ServoBusApi::Register::torque_enable);
+    xSemaphoreGive(servo_bus_mutex);
+    if(!offset || !present || !limits || !torque){
+      server.send(500, "application/json", "{\"error\":\"read failed\"}");
+      return;
+    }
+    const int range = sts->full_range();
+    const int lim_min = limits->min_angle, lim_max = limits->max_angle;
+    // 0..range means no limits; 0/0 puts STS servos in multi-turn mode. Neither has stops to move.
+    const bool has_limits = !(lim_min == 0 && (lim_max == range || lim_max == 0));
+    const int here_offset = *offset + (*present - 2048);
+
+    // What an action does: the new offset, how far reported positions move, and the shifted limits.
+    auto describe = [&](int new_offset) {
+      int shift = *offset - new_offset;
+      int smin = lim_min + shift, smax = lim_max + shift;
+      bool offset_ok = new_offset >= -ServoBusApi::max_offset && new_offset <= ServoBusApi::max_offset;
+      bool shift_ok = smin >= 0 && smax <= range;
+      return "{\"offset\":" + String(new_offset) + ",\"offset_ok\":" + (offset_ok ? "true" : "false") +
+             ",\"position_shift\":" + String(shift) + ",\"shifted_min\":" + String(smin) +
+             ",\"shifted_max\":" + String(smax) + ",\"shift_fits\":" + (shift_ok ? "true" : "false") + "}";
+    };
+
+    String action = server.arg("action");
+    if(action.length() == 0){
+      String json = "{\"offset\":" + String(*offset) + ",\"present\":" + String(*present) +
+                    ",\"torque\":" + (*torque ? "true" : "false") + ",\"min\":" + String(lim_min) +
+                    ",\"max\":" + String(lim_max) + ",\"has_limits\":" + (has_limits ? "true" : "false") +
+                    ",\"here\":" + describe(here_offset) + ",\"clear\":" + describe(0) + "}";
+      server.send(200, "application/json", json);
+      return;
+    }
+    if(action != "here" && action != "clear"){
+      server.send(400, "application/json", "{\"error\":\"action must be here or clear\"}");
+      return;
+    }
+    if(*torque){
+      server.send(409, "application/json", "{\"error\":\"turn torque off first\"}");
+      return;
+    }
+    int new_offset = (action == "here") ? here_offset : 0;
+    if(new_offset < -ServoBusApi::max_offset || new_offset > ServoBusApi::max_offset){
+      server.send(400, "application/json", "{\"error\":\"new offset " + String(new_offset) + " is outside -2047..2047\"}");
+      return;
+    }
+    String lim = server.arg("limits");
+    if(has_limits && lim != "shift" && lim != "keep"){
+      server.send(400, "application/json", "{\"error\":\"angle limits are set: pass limits=shift or limits=keep\"}");
+      return;
+    }
+    int shift = *offset - new_offset;
+    bool do_shift = has_limits && lim == "shift" && shift != 0;
+    int smin = lim_min + shift, smax = lim_max + shift;
+    if(do_shift && (smin < 0 || smax > range)){
+      server.send(409, "application/json", "{\"error\":\"shifted limits " + String(smin) + "-" + String(smax) +
+                  " would fall outside 0-" + String(range) + "\"}");
+      return;
+    }
+    xSemaphoreTake(servo_bus_mutex, portMAX_DELAY);
+    bool offset_written = sts->write_offset(new_offset);
+    bool limits_written = !do_shift || (offset_written && sts->write_angle_limits(smin, smax));
+    auto new_present = sts->read_encoder_angle();
+    xSemaphoreGive(servo_bus_mutex);
+    if(!offset_written){
+      server.send(500, "application/json", "{\"error\":\"offset write failed; nothing changed\"}");
+      return;
+    }
+    if(!limits_written){
+      server.send(500, "application/json", "{\"error\":\"offset written, but shifting the limits failed: they now sit " +
+                  String(-shift) + " steps away from their old physical angles\"}");
+      return;
+    }
+    String json = "{\"ok\":true,\"offset\":" + String(new_offset) + ",\"present\":" +
+                  String(new_present ? *new_present : -1) + ",\"min\":" + String(do_shift ? smin : lim_min) +
+                  ",\"max\":" + String(do_shift ? smax : lim_max) + "}";
+    server.send(200, "application/json", json);
+  });
+
   server.on("/api/set_id", [](){
     if(!server.hasArg("id") || !server.hasArg("new_id")){
       server.send(400, "application/json", "{\"error\":\"missing id or new_id\"}");

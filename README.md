@@ -18,6 +18,7 @@ Features:
 - Position, speed, acceleration control
 - Persistent servo names and preferences
 - Angle limits and torque safety
+- Set the center permanently (STS): make the present position read 2048, or clear the offset, from the Config panel or `GET /api/center?id=N&action=here|clear&limits=shift|keep`. Saved angle limits can shift with it (same physical stops) or keep their numbers; torque must be off
 - RGB LED status indicator
 - JSON API for programmatic access
 - Binary host protocol over USB serial for driving servos from a PC or ROS 2 ([docs/host_protocol.md](docs/host_protocol.md))
