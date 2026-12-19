@@ -9,35 +9,40 @@ WebServer server(80);
 
 
 void handle_root() {
-  server.send(200, "text/html", index_html);
+  // send_P streams the page from flash. send() first copies all ~67 KB into one heap String, which fails
+  // (an empty 200 reply) once the heap is fragmented.
+  server.send_P(200, "text/html", index_html);
 }
 
 
-// Telemetry for every listed servo, as served by /api/status_all and pushed on the stream.
-String status_json(){
-  String json = "{\"servos\":[";
+// Telemetry for every listed servo, as served by /api/status_all and pushed on the stream. Written into the
+// caller's buffer (no heap): each servo takes at most ~170 bytes, so 8 KB holds ~45 servos. Servos that don't
+// fit are left out; the JSON stays valid. Returns the length written.
+constexpr size_t status_json_cap = 8192;
+size_t status_json(char* buf, size_t cap){
+  size_t n = 0;
+  auto put = [&](const char* fmt, auto... args){
+    if(n >= cap) return false;
+    int w = snprintf(buf + n, cap - n, fmt, args...);
+    if(w < 0 || (size_t)w >= cap - n) return false;
+    n += w; return true;
+  };
+  put("{\"servos\":[");
   for(int i = 0; i < search_num; i++){
-    if(i > 0) json += ",";
     uint8_t id = list_id[i];
     Servo* s = servos[id];
     bool is_sts = s && (s->type() == ServoBusApi::ServoType::STS);
-    json += "{\"id\":" + String(id);
-    json += ",\"type\":\"" + String(is_sts ? "STS" : "SC") + "\"";
-    json += ",\"pos\":" + String(pos_read[id]);
-    json += ",\"goal\":" + String(goal_read[id]);
-    json += ",\"speed\":" + String(speed_read[id]);
-    json += ",\"load\":" + String(load_read[id]);
-    json += ",\"voltage\":" + String(float(voltage_read[id]) / 10.0, 1);
-    json += ",\"temp\":" + String(temp_read[id]);
-    json += ",\"current\":" + String(current_read[id]);
-    json += ",\"mode\":" + String(mode_read[id]);
-    json += ",\"torque\":" + String(torque_list[id] ? "true" : "false");
-    json += ",\"range\":" + String(s ? s->full_range() : (int)servo_digital_range);
-    json += ",\"alarm\":" + String(alarm_read[id]);
-    json += "}";
+    size_t before = n;
+    bool ok = put("%s{\"id\":%d,\"type\":\"%s\",\"pos\":%d,\"goal\":%d,\"speed\":%d,\"load\":%d,\"voltage\":%d.%d,"
+                  "\"temp\":%d,\"current\":%d,\"mode\":%d,\"torque\":%s,\"range\":%d,\"alarm\":%d}",
+                  i > 0 ? "," : "", id, is_sts ? "STS" : "SC", pos_read[id], goal_read[id], speed_read[id],
+                  load_read[id], voltage_read[id] / 10, voltage_read[id] % 10, temp_read[id], current_read[id],
+                  mode_read[id], torque_list[id] ? "true" : "false",
+                  s ? (int)s->full_range() : (int)servo_digital_range, alarm_read[id]);
+    if(!ok || cap - n < 3){ n = before; break; }  // keep room for the closing "]}"
   }
-  json += "]}";
-  return json;
+  if(n + 3 <= cap){ memcpy(buf + n, "]}", 3); n += 2; }
+  return n;
 }
 
 // Telemetry stream on port 81 (Server-Sent Events). The page keeps one connection open and the board pushes
@@ -87,12 +92,16 @@ void stream_threading(void* pv_parameter){
       if(c) any = true;
     }
     if(any){
-      String msg = "data: " + status_json() + "\n\n";
+      static char msg[status_json_cap + 16];  // "data: " + JSON + "\n\n", built in place: no heap per frame
+      size_t len = 6;
+      memcpy(msg, "data: ", 6);
+      len += status_json(msg + 6, status_json_cap);
+      memcpy(msg + len, "\n\n", 2); len += 2;
       for(auto& c : stream_clients){
         if(!c) continue;
-        int sent = send(c.fd(), msg.c_str(), msg.length(), MSG_DONTWAIT);
+        int sent = send(c.fd(), msg, len, MSG_DONTWAIT);
         if(sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;  // full: skip this frame
-        if(sent != (int)msg.length()) c.stop();  // error or partial frame: drop; the browser reconnects
+        if(sent != (int)len) c.stop();  // error or partial frame: drop; the browser reconnects
       }
     }
     vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(1000 / stream_hz));
@@ -131,8 +140,15 @@ void init_web_ctrl_server(){
     server.send(200, "application/json", json);
   });
 
+  server.on("/api/heap", [](){
+    server.send(200, "application/json", "{\"free\":" + String(ESP.getFreeHeap()) + ",\"min_free\":" + String(ESP.getMinFreeHeap()) +
+                ",\"largest_block\":" + String(ESP.getMaxAllocHeap()) + ",\"uptime_s\":" + String(millis() / 1000) + "}");
+  });
+
   server.on("/api/status_all", [](){
-    server.send(200, "application/json", status_json());
+    static char json[status_json_cap];  // web server task only; the stream task has its own buffer
+    size_t len = status_json(json, sizeof(json));
+    server.send_P(200, "application/json", json, len);  // send_P writes the buffer as is; send() would copy it to a String
   });
 
   server.on("/api/setpos", [](){
